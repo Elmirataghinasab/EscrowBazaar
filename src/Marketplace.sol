@@ -5,6 +5,7 @@ import {Escrow} from "./Escrow.sol";
 import {ListingRegistry} from "./ListingRegistry.sol";
 
 error ListingNotActive();
+error ListingChanged();
 
 /// @title Marketplace
 /// @notice The orchestrator buyers and sellers interact with directly. Holds
@@ -41,14 +42,30 @@ contract Marketplace {
     ///      lockFunds fails (bad approval, wrong amount, disallowed token),
     ///      the whole transaction reverts atomically — the listing is never
     ///      left in an inconsistent state.
+    ///
+    ///      The buyer states the price and token they agreed to. A seller can
+    ///      update a listing at any time, so without this check they could raise
+    ///      the price just before the purchase and take up to the buyer's whole
+    ///      token approval.
     /// @param listingId The listing being purchased.
+    /// @param maxPrice The most the buyer agrees to pay, in units of `token`.
+    /// @param token The payment token the buyer expects (address(0) for ETH).
+    /// @param ipfsCid The metadata CID the buyer saw, so the item can't be swapped either.
     /// @return orderId The Escrow order created for this purchase.
-    function buy(uint256 listingId) public payable returns (uint256 orderId) {
+    function buy(uint256 listingId, uint256 maxPrice, address token, string calldata ipfsCid)
+        public
+        payable
+        returns (uint256 orderId)
+    {
         ListingRegistry.Data memory listing = LISTING_REGISTRY.getListing(listingId);
 
         if (listing.status != ListingRegistry.Status.Active) {
             revert ListingNotActive();
         }
+        if (
+            listing.price > maxPrice || listing.tokenAddress != token
+                || keccak256(bytes(listing.ipfsCid)) != keccak256(bytes(ipfsCid))
+        ) revert ListingChanged();
 
         orderId = ESCROW.lockFunds{value: msg.value}(msg.sender, listing.seller, listing.price, listing.tokenAddress);
 

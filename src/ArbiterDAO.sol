@@ -16,6 +16,7 @@ error AlreadyArbiter();
 error NotAnArbiter();
 error ZeroAddress();
 error OrderNotInDispute();
+error NotEnoughVotes();
 
 /// @title ArbiterDAO
 /// @notice N-of-M multisig-style dispute resolution for Escrow. Replaces a
@@ -58,8 +59,12 @@ contract ArbiterDAO {
     /// @notice orderId => arbiter => has this arbiter already voted on this order?
     mapping(uint256 => mapping(address => bool)) public hasVoted;
 
-    /// @notice orderId => candidate (buyer or seller) => votes received.
-    mapping(uint256 => mapping(address => uint256)) public voteCount;
+    /// @notice orderId => arbiter => the candidate they voted for.
+    mapping(uint256 => mapping(address => address)) public voteOf;
+
+    /// @dev orderId => everyone who voted on it, so votes can be recounted
+    ///      against the current arbiter set. Grows by one per arbiter at most.
+    mapping(uint256 => address[]) private voters;
 
     /// @notice orderId => has this dispute already been finalized?
     mapping(uint256 => bool) public resolved;
@@ -129,6 +134,17 @@ contract ArbiterDAO {
         return totalArbiters - (totalArbiters / 4);
     }
 
+    /// @notice Votes a candidate has right now. Only current arbiters count: a
+    ///         vote stops counting if its arbiter is removed.
+    function voteCount(uint256 orderId, address candidate) public view returns (uint256 count) {
+        address[] storage orderVoters = voters[orderId];
+        uint256 length = orderVoters.length;
+        for (uint256 i = 0; i < length; i++) {
+            address voter = orderVoters[i];
+            if (isArbiter[voter] && voteOf[orderId][voter] == candidate) count++;
+        }
+    }
+
     /// -----------------------------------------------------------------------
     /// Arbiter actions
     /// -----------------------------------------------------------------------
@@ -152,16 +168,32 @@ contract ArbiterDAO {
         if (hasVoted[orderId][msg.sender]) revert YouHaveAlreadyVoted();
 
         hasVoted[orderId][msg.sender] = true;
-        voteCount[orderId][winner]++;
+        voteOf[orderId][msg.sender] = winner;
+        voters[orderId].push(msg.sender);
         emit VoteCast(orderId, msg.sender, winner);
 
         // Live threshold, not a stored value — recomputed every vote so it
         // always reflects the current arbiter set, even if members were
         // added or removed between votes on this order.
-        if (voteCount[orderId][winner] >= threshold()) {
-            resolved[orderId] = true;
-            ESCROW.resolveDispute(orderId, winner);
-            emit DisputeResolved(orderId, winner);
-        }
+        if (voteCount(orderId, winner) >= threshold()) _resolve(orderId, winner);
+    }
+
+    /// @notice Finishes a dispute that already has enough votes. Needed when the
+    ///         threshold drops because an arbiter was removed: nobody may be left
+    ///         to cast another vote. Callable by anyone, since the votes decide.
+    /// @param orderId The disputed Escrow order.
+    /// @param winner The candidate that has reached the threshold.
+    function finalize(uint256 orderId, address winner) public {
+        if (resolved[orderId]) revert OrderAlreadyResolved();
+        uint256 votes = voteCount(orderId, winner);
+        // With no arbiters the threshold is 0, so zero votes must never win.
+        if (votes == 0 || votes < threshold()) revert NotEnoughVotes();
+        _resolve(orderId, winner);
+    }
+
+    function _resolve(uint256 orderId, address winner) internal {
+        resolved[orderId] = true;
+        ESCROW.resolveDispute(orderId, winner);
+        emit DisputeResolved(orderId, winner);
     }
 }

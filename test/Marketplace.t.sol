@@ -19,7 +19,7 @@ import {
     NotOwner
 } from "../src/Escrow.sol";
 import {ListingRegistry} from "../src/ListingRegistry.sol";
-import {ListingNotActive} from "../src/Marketplace.sol";
+import {ListingNotActive, ListingChanged} from "../src/Marketplace.sol";
 import {ReentrantSeller} from "./mocks/TestHelpers.sol";
 
 /// End-to-end flows through Marketplace -> Escrow -> ListingRegistry.
@@ -47,7 +47,7 @@ contract MarketplaceTest is BaseTest {
     function test_BuyWithUsdtThatReturnsNothing() public {
         uint256 listingId = _list(USDT_PRICE, address(usdt));
         vm.prank(buyer);
-        uint256 orderId = market.buy(listingId);
+        uint256 orderId = market.buy(listingId, USDT_PRICE, address(usdt), CID);
         assertEq(usdt.balanceOf(address(escrow)), USDT_PRICE);
 
         vm.prank(buyer);
@@ -62,7 +62,7 @@ contract MarketplaceTest is BaseTest {
         vm.prank(stranger);
         vm.deal(stranger, 1 ether);
         vm.expectRevert(ListingNotActive.selector);
-        market.buy{value: ETH_PRICE}(0);
+        market.buy{value: ETH_PRICE}(0, ETH_PRICE, address(0), CID);
     }
 
     function test_RevertWhen_BuyingCancelledListing() public {
@@ -71,36 +71,77 @@ contract MarketplaceTest is BaseTest {
         registry.cancelListing(listingId);
         vm.prank(buyer);
         vm.expectRevert(ListingNotActive.selector);
-        market.buy{value: ETH_PRICE}(listingId);
+        market.buy{value: ETH_PRICE}(listingId, ETH_PRICE, address(0), CID);
     }
 
     function test_RevertWhen_WrongEthAmount() public {
         uint256 listingId = _list(ETH_PRICE, address(0));
         vm.prank(buyer);
         vm.expectRevert(MismatchTransferAmount.selector);
-        market.buy{value: 0.5 ether}(listingId);
+        market.buy{value: 0.5 ether}(listingId, ETH_PRICE, address(0), CID);
     }
 
     function test_RevertWhen_SendingEthForTokenListing() public {
         uint256 listingId = _list(DAI_PRICE, address(dai));
         vm.prank(buyer);
         vm.expectRevert(NoEthDuringTokenPayment.selector);
-        market.buy{value: 1 ether}(listingId);
+        market.buy{value: 1 ether}(listingId, DAI_PRICE, address(dai), CID);
     }
 
     function test_RevertWhen_TokenNotWhitelisted() public {
-        uint256 listingId = _list(100, makeAddr("randomToken"));
+        address randomToken = makeAddr("randomToken");
+        uint256 listingId = _list(100, randomToken);
         vm.prank(buyer);
         vm.expectRevert(ThisTokenIsNotAllowed.selector);
-        market.buy(listingId);
+        market.buy(listingId, 100, randomToken, CID);
     }
 
     function test_FailedPaymentLeavesListingActive() public {
         uint256 listingId = _list(DAI_PRICE, address(dai));
         vm.prank(stranger); // no DAI, no approval
         vm.expectRevert();
-        market.buy(listingId);
+        market.buy(listingId, DAI_PRICE, address(dai), CID);
         assertEq(uint8(registry.getListing(listingId).status), uint8(ListingRegistry.Status.Active));
+    }
+
+    // ---------- seller changes the listing just before the purchase ----------
+    /// Before the fix the seller could raise the price and take the buyer's whole approval.
+    function test_RevertWhen_SellerRaisesPriceBeforeBuy() public {
+        uint256 listingId = _list(DAI_PRICE, address(dai));
+        vm.prank(seller);
+        registry.updateListing(listingId, 10_000e18, CID);
+
+        vm.prank(buyer);
+        vm.expectRevert(ListingChanged.selector);
+        market.buy(listingId, DAI_PRICE, address(dai), CID);
+        assertEq(dai.balanceOf(buyer), 10_000e18);
+    }
+
+    function test_RevertWhen_ListingUsesAnotherToken() public {
+        uint256 listingId = _list(DAI_PRICE, address(dai));
+        vm.prank(buyer);
+        vm.expectRevert(ListingChanged.selector);
+        market.buy(listingId, DAI_PRICE, address(usdt), CID);
+    }
+
+    function test_RevertWhen_SellerSwapsItemBeforeBuy() public {
+        uint256 listingId = _list(DAI_PRICE, address(dai));
+        vm.prank(seller);
+        registry.updateListing(listingId, DAI_PRICE, "ipfs://QmOther");
+
+        vm.prank(buyer);
+        vm.expectRevert(ListingChanged.selector);
+        market.buy(listingId, DAI_PRICE, address(dai), CID);
+    }
+
+    function test_BuyerPaysLowerPriceIfSellerDropsIt() public {
+        uint256 listingId = _list(DAI_PRICE, address(dai));
+        vm.prank(seller);
+        registry.updateListing(listingId, DAI_PRICE / 2, CID);
+
+        vm.prank(buyer);
+        market.buy(listingId, DAI_PRICE, address(dai), CID);
+        assertEq(dai.balanceOf(address(escrow)), DAI_PRICE / 2);
     }
 
     // ---------- confirming through the Marketplace (was broken before the fix) ----------
@@ -209,9 +250,9 @@ contract MarketplaceTest is BaseTest {
     function test_ReentrancyCannotWithdrawTwice() public {
         ReentrantSeller attacker = new ReentrantSeller(escrow);
         vm.prank(address(attacker));
-        uint256 listingId = registry.createListing(ETH_PRICE, address(0), "ipfs://x");
+        uint256 listingId = registry.createListing(ETH_PRICE, address(0), CID);
         vm.prank(buyer);
-        uint256 orderId = market.buy{value: ETH_PRICE}(listingId);
+        uint256 orderId = market.buy{value: ETH_PRICE}(listingId, ETH_PRICE, address(0), CID);
         // a second, honest sale keeps extra ETH in escrow for the attacker to target
         _buyEth();
         vm.prank(buyer);
@@ -256,7 +297,7 @@ contract MarketplaceTest is BaseTest {
         uint256 amount = bound(uint256(price), 1, 50 ether);
         uint256 listingId = _list(amount, address(0));
         vm.prank(buyer);
-        uint256 orderId = market.buy{value: amount}(listingId);
+        uint256 orderId = market.buy{value: amount}(listingId, amount, address(0), CID);
 
         uint8 path = outcome % 3;
         if (path == 1) {

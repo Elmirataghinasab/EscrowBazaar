@@ -27,6 +27,7 @@ abstract contract BaseTest is Test {
     address stranger = makeAddr("stranger");
     address[] arbiters;
 
+    string constant CID = "ipfs://QmListing";
     uint256 constant ETH_PRICE = 1 ether;
     uint256 constant DAI_PRICE = 250e18;
     uint256 constant USDT_PRICE = 99e6;
@@ -65,19 +66,19 @@ abstract contract BaseTest is Test {
     // ---------- helpers ----------
     function _list(uint256 price, address token) internal returns (uint256 listingId) {
         vm.prank(seller);
-        listingId = registry.createListing(price, token, "ipfs://QmListing");
+        listingId = registry.createListing(price, token, CID);
     }
 
     function _buyEth() internal returns (uint256 orderId) {
         uint256 listingId = _list(ETH_PRICE, address(0));
         vm.prank(buyer);
-        orderId = market.buy{value: ETH_PRICE}(listingId);
+        orderId = market.buy{value: ETH_PRICE}(listingId, ETH_PRICE, address(0), CID);
     }
 
     function _buyDai() internal returns (uint256 orderId) {
         uint256 listingId = _list(DAI_PRICE, address(dai));
         vm.prank(buyer);
-        orderId = market.buy(listingId);
+        orderId = market.buy(listingId, DAI_PRICE, address(dai), CID);
     }
 
     function _status(uint256 orderId) internal view returns (Escrow.Status status) {

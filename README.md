@@ -12,8 +12,9 @@ Sellers list items (metadata on IPFS), buyers pay in **ETH, USDC, USDT or DAI**,
 - 💰 **Escrow for every order:** funds are locked until delivery is confirmed, a 14-day timeout passes, or a dispute is resolved
 - 💵 **ETH + whitelisted stablecoins:** uses OpenZeppelin `SafeERC20`, so real USDT (which doesn't return `bool`) works
 - ⚖️ **ArbiterDAO:** disputes are decided by a 75% vote of the arbiters, and funds can only go to the buyer or the seller
+- 🛡️ **Protected buyers:** `buy` states the price, token and item the buyer agreed to, so a seller can't change the listing just before the purchase
 - 🔐 **Pull payments:** winners withdraw their funds themselves, with checks-effects-interactions against reentrancy
-- 🧪 **56 Foundry tests:** end-to-end flows, every revert path, a reentrancy attack, a USDT-style token and fuzz tests
+- 🧪 **64 Foundry tests:** end-to-end flows, every revert path, a reentrancy attack, a USDT-style token and fuzz tests
 
 ---
 
@@ -63,6 +64,8 @@ A side wins when it gets **at least 75% of the arbiters' votes** (rounded up):
 
 Each arbiter votes once per order, only on orders that are in dispute, and only for that order's buyer or seller. If the vote is split, the owner can add arbiters to reach a decision.
 
+Only current arbiters' votes count. If an arbiter is removed and a side now has enough votes, anyone can call `finalize` to finish the dispute.
+
 ---
 
 ## 🛠 Main functions
@@ -71,12 +74,13 @@ Each arbiter votes once per order, only on orders that are in dispute, and only 
 |---|---|---|
 | ListingRegistry | `createListing(price, token, ipfsCid)` | anyone (becomes the seller) |
 | ListingRegistry | `updateListing(id, newPrice, newCid)` / `cancelListing(id)` | seller |
-| Marketplace | `buy(listingId)` (send ETH, or approve **Escrow** for tokens first) | buyer |
+| Marketplace | `buy(listingId, maxPrice, token, ipfsCid)` (send ETH, or approve **Escrow** for tokens first) | buyer |
 | Marketplace | `confirmReceipt(orderId)` | buyer |
 | Marketplace | `disputeOrder(orderId)` | buyer or seller |
 | Escrow | `autoRelease(orderId)` | anyone, 14 days after purchase |
 | Escrow | `withdraw(token)` (`address(0)` for ETH) | whoever is owed funds |
 | ArbiterDAO | `vote(orderId, winner)` | arbiters |
+| ArbiterDAO | `finalize(orderId, winner)` | anyone, once a side has enough votes |
 | ArbiterDAO | `addArbiter(addr)` / `removeArbiter(addr)` | owner |
 
 ---

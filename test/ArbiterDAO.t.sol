@@ -13,7 +13,8 @@ import {
     AlreadyArbiter,
     NotAnArbiter,
     ZeroAddress,
-    OrderNotInDispute
+    OrderNotInDispute,
+    NotEnoughVotes
 } from "../src/ArbiterDAO.sol";
 
 contract ArbiterDAOTest is BaseTest {
@@ -184,5 +185,62 @@ contract ArbiterDAOTest is BaseTest {
         vm.prank(seller);
         escrow.withdraw(address(dai));
         assertEq(dai.balanceOf(seller), DAI_PRICE);
+    }
+
+    // ---------- arbiters removed while a dispute is open ----------
+    /// Before the fix this dispute stayed stuck: the votes were enough, but nobody could trigger it.
+    function test_FinalizeAfterRemovalLowersThreshold() public {
+        vm.prank(owner);
+        dao.addArbiter(makeAddr("fifth")); // 5 arbiters -> threshold 4
+        uint256 orderId = _disputedEthOrder();
+        _vote(0, orderId, buyer);
+        _vote(1, orderId, buyer);
+        _vote(2, orderId, buyer);
+        assertFalse(dao.resolved(orderId));
+
+        vm.prank(owner);
+        dao.removeArbiter(arbiters[3]); // back to 4 -> threshold 3
+        vm.prank(stranger); // anyone may finish it
+        dao.finalize(orderId, buyer);
+        assertTrue(dao.resolved(orderId));
+        assertEq(uint8(_status(orderId)), uint8(Escrow.Status.Refunded));
+
+        vm.expectRevert(OrderAlreadyResolved.selector);
+        dao.finalize(orderId, buyer);
+    }
+
+    function test_RemovedArbitersVoteStopsCounting() public {
+        uint256 orderId = _disputedEthOrder();
+        _vote(0, orderId, buyer);
+        _vote(1, orderId, buyer);
+        assertEq(dao.voteCount(orderId, buyer), 2);
+
+        vm.startPrank(owner);
+        dao.removeArbiter(arbiters[0]);
+        dao.removeArbiter(arbiters[2]); // 2 left -> threshold 2
+        vm.stopPrank();
+        assertEq(dao.voteCount(orderId, buyer), 1);
+        vm.expectRevert(NotEnoughVotes.selector);
+        dao.finalize(orderId, buyer);
+    }
+
+    function test_RevertWhen_FinalizingWithoutEnoughVotes() public {
+        uint256 orderId = _disputedEthOrder();
+        _vote(0, orderId, seller);
+        _vote(1, orderId, seller);
+        vm.expectRevert(NotEnoughVotes.selector);
+        dao.finalize(orderId, seller);
+    }
+
+    /// With no arbiters the threshold is 0; that must not let anyone pick a winner.
+    function test_RevertWhen_FinalizingWithNoArbiters() public {
+        uint256 orderId = _disputedEthOrder();
+        vm.startPrank(owner);
+        for (uint256 i = 0; i < 4; i++) {
+            dao.removeArbiter(arbiters[i]);
+        }
+        vm.stopPrank();
+        vm.expectRevert(NotEnoughVotes.selector);
+        dao.finalize(orderId, buyer);
     }
 }
